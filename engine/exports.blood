@@ -1,0 +1,60 @@
+/// The WebAssembly surface. The caller owns the arena and passes it to every call.
+namespace unlife
+
+@export("unlife_init")
+pub fn unlife_init(mut m: [u32]) -> i32 { hashlife.init(mut m) }
+
+@export("unlife_set")
+pub fn unlife_set(mut m: [u32], cells: [i32]) -> i32 { hashlife.set(mut m, cells) }
+
+/// Move 2^j generations.
+@export("unlife_step")
+pub fn unlife_step(mut m: [u32], j: u32) -> i32 { hashlife.step(mut m, j) }
+
+@export("unlife_population")
+pub fn unlife_population(m: [u32]) -> u64 { hashlife.population(m) }
+
+@export("unlife_generation")
+pub fn unlife_generation(m: [u32]) -> u64 { hashlife.generation(m) }
+
+@export("unlife_cells")
+pub fn unlife_cells(m: [u32], x0: i64, y0: i64, x1: i64, y1: i64, mut out: [i32]) -> i64 {
+    hashlife.cells(m, x0, y0, x1, y1, mut out)
+}
+
+@export("unlife_nodes")
+pub fn unlife_nodes(m: [u32]) -> u32 { hashlife.nodes(m) }
+
+@export("unlife_collections")
+pub fn unlife_collections(m: [u32]) -> u32 { hashlife.collections(m) }
+
+/// 1 when these cells are already objects that never meet, 0 when that cannot be shown.
+@export("unlife_settled")
+pub fn unlife_settled(cells: [i32]) -> i32 { if settle.prove(cells) is .Some(_) { 1 } else { 0 } }
+
+/// Live a whole life and report its length and what is left (see `unlife.settle.HEAD`).
+@export("unlife_life")
+pub fn unlife_life(mut m: [u32], cells: [i32], limit: u32, mut out: [i32]) -> i32 {
+    settle.life(mut m, cells, limit, mut out)
+}
+
+/// Keeps every export reachable from the entry.
+@export("unlife_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 1 {
+        let m: [u32; 1] = [0u32]
+        let c: [i32; 2] = [0i32, 0i32]
+        let _ = unlife_init(mut m)
+        let _ = unlife_set(mut m, c)
+        let _ = unlife_step(mut m, 0)
+        let _ = unlife_population(m)
+        let _ = unlife_generation(m)
+        let _ = unlife_cells(m, 0, 0, 1, 1, mut c)
+        let _ = unlife_nodes(m)
+        let _ = unlife_collections(m)
+        let _ = unlife_settled(c)
+        let d: [i32; 2] = [0i32, 0i32]
+        let _ = unlife_life(mut m, c, 0, mut d)
+    }
+    flag
+}

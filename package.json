@@ -1,0 +1,11 @@
+{
+  "name": "unlife",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "author": "Felipe Bossolani",
+  "scripts": {
+    "build:engine": "sh scripts/build-engine.sh",
+    "test": "node --test tests/*.test.js"
+  }
+}

@@ -1,0 +1,523 @@
+/// The proof that a life is over.
+///
+/// A board is settled when it is made of objects that will never meet: still, oscillating, or
+/// escaping in a straight line. `prove` finds those objects or answers that it cannot. It may be
+/// late (a glider passing close to a block waits until it has passed), so `life` then walks the
+/// whole history again and finds the first generation that already was exactly those objects.
+namespace unlife.settle
+
+/// Longest period looked for in one object.
+const MAX_PERIOD: u64 = 240
+const MAX_AREA: i64 = 1048576
+
+/// One object: its cells through a whole period, and how far a period carries it.
+pub struct Object {
+    pub period: u64
+    pub dx: i64
+    pub dy: i64
+    /// Cells of every phase, one after another, as x, y pairs.
+    pub cells: Vec<i32>
+    /// Where each phase starts in `cells`; one more entry than phases.
+    pub starts: Vec<u64>
+}
+
+@derive(Copy)
+pub struct Box4 { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+priv fn bounds(c: [i32]) -> Box4 {
+    let b = Box4 { x0: c[0].to_i64(), y0: c[1].to_i64(), x1: c[0].to_i64(), y1: c[1].to_i64() }
+    let i: u64 = 2
+    while i + 1 < c.len() {
+        let x = c[i].to_i64()
+        let y = c[i + 1].to_i64()
+        if x < b.x0 { b.x0 = x }
+        if x > b.x1 { b.x1 = x }
+        if y < b.y0 { b.y0 = y }
+        if y > b.y1 { b.y1 = y }
+        i += 2
+    }
+    b
+}
+
+/// One generation of a small board on its own, in row order. A board too wide answers nothing.
+priv fn evolve(c: [i32]) -> Vec<i32> {
+    let out: Vec<i32> = []
+    if c.len() == 0 { return out }
+    let b = bounds(c)
+    let w = b.x1 - b.x0 + 5
+    let h = b.y1 - b.y0 + 5
+    if w * h > MAX_AREA { return out }
+    let grid: Vec<u8> = Vec.filled((w * h).to_u64(), 0)
+    let i: u64 = 0
+    while i + 1 < c.len() {
+        let at = (c[i + 1].to_i64() - b.y0 + 2) * w + (c[i].to_i64() - b.x0 + 2)
+        grid[at.to_u64()] = 1
+        i += 2
+    }
+    let row = w.to_u64()
+    for y: u64 in 1..(h - 1).to_u64() {
+        for x: u64 in 1..(w - 1).to_u64() {
+            let p = y * row + x
+            let n = grid[p - row - 1] + grid[p - row] + grid[p - row + 1] + grid[p - 1] + grid[p + 1]
+                + grid[p + row - 1] + grid[p + row] + grid[p + row + 1]
+            if n == 3 || (n == 2 && grid[p] == 1) {
+                out.push((x.to_i64() + b.x0 - 2).to_i32())
+                out.push((y.to_i64() + b.y0 - 2).to_i32())
+            }
+        }
+    }
+    out
+}
+
+/// Cells in row order, so equal boards are equal lists.
+priv fn ordered(c: [i32]) -> Vec<i32> {
+    let keys: Vec<i64> = []
+    let i: u64 = 0
+    while i + 1 < c.len() {
+        keys.push(c[i + 1].to_i64() * 4294967296 + c[i].to_i64() + 2147483648)
+        i += 2
+    }
+    keys.sort()
+    let out: Vec<i32> = []
+    for k in keys {
+        out.push(((k & 4294967295) - 2147483648).to_i32())
+        out.push((k >> 32).to_i32())
+    }
+    out
+}
+
+/// `b` is `a` moved by one fixed step.
+priv fn moved(a: [i32], b: [i32]) -> bool {
+    if a.len() != b.len() || a.len() == 0 { return false }
+    let dx = b[0].to_i64() - a[0].to_i64()
+    let dy = b[1].to_i64() - a[1].to_i64()
+    let i: u64 = 0
+    while i + 1 < a.len() {
+        if b[i].to_i64() - a[i].to_i64() != dx || b[i + 1].to_i64() - a[i + 1].to_i64() != dy { return false }
+        i += 2
+    }
+    true
+}
+
+/// Follow a group on its own until it repeats.
+priv fn follow(c: [i32]) -> Option<Object> {
+    let first = ordered(c)
+    let cells: Vec<i32> = first.clone()
+    let starts: Vec<u64> = [0, first.len()]
+    let now = first.clone()
+    for p: u64 in 1..=MAX_PERIOD {
+        now = evolve(now)
+        if now.len() == 0 { return .None }
+        if moved(first, now) {
+            let dx = now[0].to_i64() - first[0].to_i64()
+            let dy = now[1].to_i64() - first[1].to_i64()
+            return .Some(Object { period: p, dx, dy, cells: move cells, starts: move starts })
+        }
+        for v in now { cells.push(v) }
+        starts.push(cells.len())
+    }
+    .None
+}
+
+/// Split cells into groups. Two cells belong together when a neighbour of one is a neighbour of the
+/// other: farther apart than `reach`, they cannot touch the same square in one generation.
+priv fn groups(c: [i32], reach: i64) -> Vec<u64> {
+    let n: u64 = c.len() / 2
+    let id: Vec<u64> = Vec.filled(n, std.u64.MAX)
+    let todo: Vec<u64> = []
+    let count: u64 = 0
+    for s: u64 in 0..n {
+        if id[s] == std.u64.MAX {
+            id[s] = count
+            todo.push(s)
+            while todo.len() > 0 {
+                let i = todo[todo.len() - 1]
+                todo.truncate(todo.len() - 1)
+                for k: u64 in 0..n {
+                    if id[k] == std.u64.MAX && near(c, i, k, reach) {
+                        id[k] = count
+                        todo.push(k)
+                    }
+                }
+            }
+            count += 1
+        }
+    }
+    id
+}
+
+@inline
+priv fn near(c: [i32], i: u64, k: u64, reach: i64) -> bool {
+    let dx = c[i * 2].to_i64() - c[k * 2].to_i64()
+    let dy = c[i * 2 + 1].to_i64() - c[k * 2 + 1].to_i64()
+    dx <= reach && dx >= 0 - reach && dy <= reach && dy >= 0 - reach
+}
+
+priv fn members(c: [i32], id: [u64], g: u64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for i: u64 in 0..id.len() {
+        if id[i] == g {
+            out.push(c[i * 2])
+            out.push(c[i * 2 + 1])
+        }
+    }
+    out
+}
+
+priv fn how_many(id: [u64]) -> u64 {
+    let n: u64 = 0
+    for g in id { if g + 1 > n { n = g + 1 } }
+    n
+}
+
+/// The cells of an object `t` generations after it was found; `t` may be negative.
+pub fn Object.at(o: Object, t: i64) -> Vec<i32> {
+    let p = o.period.to_i64()
+    let k = if t >= 0 { t / p } else { 0 - ((p - 1 - t) / p) }
+    let phase = (t - k * p).to_u64()
+    let out: Vec<i32> = []
+    let i = o.starts[phase]
+    while i < o.starts[phase + 1] {
+        out.push((o.cells[i].to_i64() + k * o.dx).to_i32())
+        out.push((o.cells[i + 1].to_i64() + k * o.dy).to_i32())
+        i += 2
+    }
+    out
+}
+
+/// Every square the object covers during `span` generations from now.
+priv fn swept(o: Object, span: u64) -> Box4 {
+    let b = bounds(o.at(0))
+    for t: u64 in 1..span {
+        let q = bounds(o.at(t.to_i64()))
+        if q.x0 < b.x0 { b.x0 = q.x0 }
+        if q.y0 < b.y0 { b.y0 = q.y0 }
+        if q.x1 > b.x1 { b.x1 = q.x1 }
+        if q.y1 > b.y1 { b.y1 = q.y1 }
+    }
+    b
+}
+
+priv fn gcd(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0 {
+        let r = x % y
+        x = y
+        y = r
+    }
+    x
+}
+
+@derive(Copy, Eq)
+priv enum Pair { Apart, Together, Unknown }
+
+@derive(Copy)
+priv struct Times { from: f64, to: f64 }
+
+/// When, along one axis, a box moving by `v` per span is within 2 of another.
+priv fn meeting(a0: i64, a1: i64, b0: i64, b1: i64, v: i64) -> Times {
+    let lo = (b0 - 2 - a1).to_f64()
+    let hi = (b1 + 2 - a0).to_f64()
+    if v == 0 {
+        if lo <= 0.0 && hi >= 0.0 { return Times { from: 0.0, to: 1.0e18 } }
+        return Times { from: 1.0, to: 0.0 }
+    }
+    let s = v.to_f64()
+    if v > 0 { Times { from: lo / s, to: hi / s } } else { Times { from: hi / s, to: lo / s } }
+}
+
+/// Whether two objects can ever share a neighbouring square, from now to forever.
+priv fn compare(a: Object, b: Object) -> Pair {
+    let span = a.period / gcd(a.period, b.period) * b.period
+    let turns_a = (span / a.period).to_i64()
+    let turns_b = (span / b.period).to_i64()
+    let vx = a.dx * turns_a - b.dx * turns_b
+    let vy = a.dy * turns_a - b.dy * turns_b
+    let p = swept(a, span)
+    let q = swept(b, span)
+    let x = meeting(p.x0, p.x1, q.x0, q.x1, vx)
+    let y = meeting(p.y0, p.y1, q.y0, q.y1, vy)
+    let from = if x.from > y.from { x.from } else { y.from }
+    let to = if x.to < y.to { x.to } else { y.to }
+    // Widened by far more than any rounding, so an answer of Apart is always safe.
+    if from > to + 0.001 || to < 0.0 - 0.001 { return .Apart }
+    if vx != 0 || vy != 0 { return .Unknown }
+    // They travel together, or both stay: one span decides for all time.
+    for t: u64 in 0..span {
+        if touching(a.at(t.to_i64()), b.at(t.to_i64())) { return .Together }
+    }
+    .Apart
+}
+
+priv fn touching(a: [i32], b: [i32]) -> bool {
+    let i: u64 = 0
+    while i + 1 < a.len() {
+        let k: u64 = 0
+        while k + 1 < b.len() {
+            let dx = a[i].to_i64() - b[k].to_i64()
+            let dy = a[i + 1].to_i64() - b[k + 1].to_i64()
+            if dx <= 2 && dx >= -2 && dy <= 2 && dy >= -2 { return true }
+            k += 2
+        }
+        i += 2
+    }
+    false
+}
+
+/// The objects a board is made of, when it can be shown that they never meet.
+pub fn prove(c: [i32]) -> Option<Vec<Object>> {
+    let id = groups(c, 2)
+    loop {
+        let n = how_many(id)
+        let found: Vec<Object> = []
+        for g: u64 in 0..n {
+            match move follow(members(c, id, g)) {
+                .Some(o) => found.push(move o),
+                .None => return .None,
+            }
+        }
+        let merged = false
+        for i: u64 in 0..n {
+            for k: u64 in (i + 1)..n {
+                match compare(found[i], found[k]) {
+                    .Apart => {}
+                    .Unknown => return .None,
+                    .Together => {
+                        if !merged {
+                            // Watch them as one object, then ask everything again.
+                            for s: u64 in 0..id.len() {
+                                if id[s] == k { id[s] = i } else if id[s] > k { id[s] = id[s] - 1 }
+                            }
+                            merged = true
+                        }
+                    }
+                }
+            }
+            if merged { break }
+        }
+        if !merged { return .Some(move found) }
+    }
+}
+
+// ── names for what is left ────────────────────────────────────────────────────────────────────
+
+pub const STILL: i32 = 0
+pub const BLOCK: i32 = 1
+pub const BEEHIVE: i32 = 2
+pub const LOAF: i32 = 3
+pub const BOAT: i32 = 4
+pub const TUB: i32 = 5
+pub const SHIP: i32 = 6
+pub const POND: i32 = 7
+pub const BLINKER: i32 = 8
+pub const TOAD: i32 = 9
+pub const BEACON: i32 = 10
+pub const PULSAR: i32 = 11
+pub const PENTADECATHLON: i32 = 12
+pub const OSCILLATOR: i32 = 13
+pub const GLIDER: i32 = 14
+pub const SPACESHIP: i32 = 15
+pub const KINDS: u64 = 16
+
+/// A shape no larger than 4x4 as 16 bits, the same for its eight turns and reflections.
+priv fn shape(c: [i32]) -> u32 {
+    let b = bounds(c)
+    let w = b.x1 - b.x0
+    let h = b.y1 - b.y0
+    if w > 3 || h > 3 { return 0 }
+    let best: u32 = std.u32.MAX
+    for turn: u32 in 0..8 {
+        let bits: u32 = 0
+        let i: u64 = 0
+        while i + 1 < c.len() {
+            let x = c[i].to_i64() - b.x0
+            let y = c[i + 1].to_i64() - b.y0
+            let u = if turn & 1 == 1 { w - x } else { x }
+            let v = if turn & 2 == 2 { h - y } else { y }
+            let bit = if turn & 4 == 4 { u * 4 + v } else { v * 4 + u }
+            bits = bits | (1u32 << bit.to_u32())
+            i += 2
+        }
+        if bits < best { best = bits }
+    }
+    best
+}
+
+priv fn still_kind(c: [i32]) -> i32 {
+    let s = shape(c)
+    if s == shape([0, 0, 1, 0, 0, 1, 1, 1]) { return BLOCK }
+    if s == shape([1, 0, 2, 0, 0, 1, 3, 1, 1, 2, 2, 2]) { return BEEHIVE }
+    if s == shape([1, 0, 2, 0, 0, 1, 3, 1, 1, 2, 3, 2, 2, 3]) { return LOAF }
+    if s == shape([0, 0, 1, 0, 0, 1, 2, 1, 1, 2]) { return BOAT }
+    if s == shape([1, 0, 0, 1, 2, 1, 1, 2]) { return TUB }
+    if s == shape([0, 0, 1, 0, 0, 1, 2, 1, 1, 2, 2, 2]) { return SHIP }
+    if s == shape([1, 0, 2, 0, 0, 1, 3, 1, 0, 2, 3, 2, 1, 3, 2, 3]) { return POND }
+    STILL
+}
+
+priv fn kind(o: Object) -> i32 {
+    let least: u64 = std.u64.MAX
+    let most: u64 = 0
+    for p: u64 in 0..o.period {
+        let n = (o.starts[p + 1] - o.starts[p]) / 2
+        if n < least { least = n }
+        if n > most { most = n }
+    }
+    if o.dx != 0 || o.dy != 0 {
+        return if o.period == 4 && most == 5 { GLIDER } else { SPACESHIP }
+    }
+    if o.period == 1 { return still_kind(o.at(0)) }
+    if o.period == 2 && most == 3 { return BLINKER }
+    if o.period == 2 && least == 6 && most == 6 { return TOAD }
+    if o.period == 2 && least == 6 && most == 8 { return BEACON }
+    if o.period == 3 && least == 48 && most == 72 { return PULSAR }
+    if o.period == 15 && least == 12 && most == 40 { return PENTADECATHLON }
+    OSCILLATOR
+}
+
+/// Count what an object is made of. Neighbours that would live the same life alone (a blinker beside
+/// a block, the four blinkers of a traffic light) are counted one by one.
+priv fn count(o: Object, mut tally: [i32]) {
+    let c = o.at(0)
+    let id = groups(c, 1)
+    let n = how_many(id)
+    if n > 1 {
+        let parts: Vec<Object> = []
+        let alone = true
+        for g: u64 in 0..n {
+            match move follow(members(c, id, g)) {
+                .Some(p) => {
+                    if p.dx != 0 || p.dy != 0 || o.period % p.period != 0 { alone = false }
+                    parts.push(move p)
+                }
+                .None => alone = false,
+            }
+        }
+        // Together they must do exactly what they would do apart.
+        if alone {
+            for t: u64 in 0..o.period {
+                let sum: Vec<i32> = []
+                for p in parts { for v in p.at(t.to_i64()) { sum.push(v) } }
+                if !same(ordered(sum), o.at(t.to_i64())) { alone = false }
+            }
+        }
+        if alone {
+            for p in parts {
+                let k = kind(p).to_u64()
+                tally[k] = tally[k] + 1
+            }
+            return
+        }
+    }
+    let k = kind(o).to_u64()
+    tally[k] = tally[k] + 1
+}
+
+priv fn same(a: [i32], b: [i32]) -> bool {
+    if a.len() != b.len() { return false }
+    for i: u64 in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+// ── the whole life ────────────────────────────────────────────────────────────────────────────
+
+pub const SETTLED: i32 = 1
+pub const UNSETTLED: i32 = 0
+
+/// Room for the head of a report: status, generation, proof generation, population, travellers, and
+/// the tally by kind. Each traveller follows as kind, period, dx, dy, x, y at the proof generation.
+pub const HEAD: u64 = 5 + 16
+
+priv fn cells_of(m: [u32]) -> Vec<i32> {
+    let out: Vec<i32> = Vec.filled(unlife.hashlife.population(m) * 2 + 2, 0)
+    let far: i64 = 1073741824
+    let n = unlife.hashlife.cells(m, 0 - far, 0 - far, far, far, mut out)
+    if n < 0 { return [] }
+    out.truncate(n.to_u64() * 2)
+    for v in mut out { v = (v.to_i64() - far).to_i32() }
+    out
+}
+
+@overflow(wrap)
+priv fn fingerprint(c: [i32]) -> u64 {
+    let h: u64 = 0
+    let i: u64 = 0
+    while i + 1 < c.len() {
+        let v = (c[i].to_i64().to_u64() * 0x9E3779B97F4A7C15) ^ (c[i + 1].to_i64().to_u64() * 0xC2B2AE3D27D4EB4F)
+        v = (v ^ (v >> 29)) * 0xBF58476D1CE4E5B9
+        h = h + (v ^ (v >> 32))
+        i += 2
+    }
+    h
+}
+
+/// Every object as it was, or will be, `t` generations from the proof.
+priv fn assembled(objects: [Object], t: i64) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for o in objects { for v in o.at(t) { out.push(v) } }
+    out
+}
+
+/// Live a whole life and write its report. Answers the number of words written, or minus an error.
+pub fn life(mut m: [u32], start: [i32], limit: u32, mut out: [i32]) -> i32 {
+    let r = unlife.hashlife.set(mut m, start)
+    if r != unlife.hashlife.OK { return 0 - r }
+    let t: u32 = 0
+    let proof: Option<Vec<Object>> = .None
+    loop {
+        if t % 32 == 0 {
+            proof = prove(cells_of(m))
+            if proof is .Some(_) { break }
+        }
+        if t >= limit { break }
+        r = unlife.hashlife.step(mut m, 0)
+        if r != unlife.hashlife.OK { return 0 - r }
+        t += 1
+    }
+    for i: u64 in 0..HEAD { out[i] = 0 }
+    out[2] = t.to_i32()
+    out[3] = unlife.hashlife.population(m).to_i32()
+    let .Some(objects) = proof else {
+        out[0] = UNSETTLED
+        out[1] = t.to_i32()
+        return HEAD.to_i32()
+    }
+    // Walk the same life again. The answer is the first generation from which the board never
+    // differs from the objects it ends as.
+    r = unlife.hashlife.set(mut m, start)
+    if r != unlife.hashlife.OK { return 0 - r }
+    let first: u32 = 0
+    for g: u32 in 0..t {
+        let now = cells_of(m)
+        let then = assembled(objects, g.to_i64() - t.to_i64())
+        if now.len() != then.len() || fingerprint(now) != fingerprint(then) || !same(ordered(now), ordered(then)) {
+            first = g + 1
+        }
+        r = unlife.hashlife.step(mut m, 0)
+        if r != unlife.hashlife.OK { return 0 - r }
+    }
+    out[0] = SETTLED
+    out[1] = first.to_i32()
+    let tally: Vec<i32> = Vec.filled(KINDS, 0)
+    let n: u64 = HEAD
+    let travellers: i32 = 0
+    for o in objects {
+        count(o, mut tally)
+        if o.dx != 0 || o.dy != 0 {
+            if n + 6 > out.len() { return 0 - unlife.hashlife.OUT_OF_MEMORY }
+            let c = o.at(0)
+            out[n] = kind(o)
+            out[n + 1] = o.period.to_i32()
+            out[n + 2] = o.dx.to_i32()
+            out[n + 3] = o.dy.to_i32()
+            out[n + 4] = c[0]
+            out[n + 5] = c[1]
+            n += 6
+            travellers += 1
+        }
+    }
+    out[4] = travellers
+    for k: u64 in 0..KINDS { out[5 + k] = tally[k] }
+    n.to_i32()
+}

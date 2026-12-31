@@ -1,0 +1,526 @@
+/// Hashlife (Bill Gosper, 1984) over one caller-owned arena of u32 words.
+///
+/// Every quadtree node is canonical: equal squares share one node, so a result is computed once.
+/// Level 2 is a 4x4 leaf held as 16 bits. Node 0 means "out of memory" and flows through every
+/// function, so a step that runs out of nodes answers 0 and the caller can collect and retry.
+///
+/// Arena: header, hash table, nodes.
+namespace unlife.hashlife
+
+const H_CAP: u32 = 0
+const H_FREE: u32 = 1
+const H_USED: u32 = 2
+const H_ROOT: u32 = 3
+const H_GEN_LO: u32 = 4
+const H_GEN_HI: u32 = 5
+const H_MASK: u32 = 6
+const H_COLLECTIONS: u32 = 7
+const H_NODES: u32 = 8
+const H_LEVEL: u32 = 9
+const H_EMPTY: u32 = 16
+const HEADER: u32 = 96
+
+const STRIDE: u32 = 10
+const NEXT: u32 = 4
+const LEVEL: u32 = 5
+const RESULT: u32 = 6
+const RESULT_TAG: u32 = 7
+const POP_LO: u32 = 8
+const POP_HI: u32 = 9
+
+const MARK: u32 = 256
+const MAX_LEVEL: u32 = 62
+const MIN_LEVEL: u32 = 5
+
+pub const OK: i32 = 0
+pub const OUT_OF_MEMORY: i32 = 1
+pub const TOO_LARGE: i32 = 2
+
+@inline
+priv fn at(m: [u32], i: u32) -> u32 { m[i.to_u64()] }
+
+@inline
+priv fn put(mut m: [u32], i: u32, v: u32) { m[i.to_u64()] = v }
+
+@inline
+priv fn slot(m: [u32], n: u32) -> u32 { at(m, H_NODES) + n * STRIDE }
+
+/// Child `q` of a node: 0 nw, 1 ne, 2 sw, 3 se. The null node has null children.
+@inline
+priv fn kid(m: [u32], n: u32, q: u32) -> u32 { at(m, slot(m, n) + q) }
+
+@inline
+priv fn pop_of(m: [u32], n: u32) -> u64 {
+    let s = slot(m, n)
+    (at(m, s + POP_HI).to_u64() << 32) | at(m, s + POP_LO).to_u64()
+}
+
+/// Lay out an arena. The hash table takes the power of two nearest to one slot per node.
+pub fn init(mut m: [u32]) -> i32 {
+    let words: u64 = m.len()
+    if words < 65536 || words > 536870912 { return TOO_LARGE }
+    let size: u32 = 1024
+    while size.to_u64() * 22 < words { size = size * 2 }
+    let nodes: u32 = HEADER + size
+    let cap: u32 = (words.to_u32() - nodes) / STRIDE
+    for i: u64 in 0..words { m[i] = 0 }
+    put(mut m, H_CAP, cap)
+    put(mut m, H_MASK, size - 1)
+    put(mut m, H_NODES, nodes)
+    let i: u32 = cap - 1
+    while i > 0 {
+        put(mut m, nodes + i * STRIDE + NEXT, at(m, H_FREE))
+        put(mut m, H_FREE, i)
+        i -= 1
+    }
+    clear(mut m)
+}
+
+/// Forget the pattern and start again at generation zero.
+pub fn clear(mut m: [u32]) -> i32 {
+    put(mut m, H_GEN_LO, 0)
+    put(mut m, H_GEN_HI, 0)
+    put(mut m, H_LEVEL, MIN_LEVEL)
+    put(mut m, H_ROOT, 0)
+    collect(mut m)
+    let e = empty(mut m, MIN_LEVEL)
+    put(mut m, H_ROOT, e)
+    if e == 0 { OUT_OF_MEMORY } else { OK }
+}
+
+@overflow(wrap)
+priv fn hash(a: u32, b: u32, c: u32, d: u32) -> u32 {
+    let h: u32 = a * 0x9E3779B1
+    h = (h ^ (h >> 15)) + b * 0x85EBCA77
+    h = (h ^ (h >> 13)) + c * 0xC2B2AE3D
+    h = (h ^ (h >> 16)) + d * 0x27D4EB2F
+    h = (h ^ (h >> 15)) * 0x165667B1
+    h ^ (h >> 14)
+}
+
+/// The canonical node with these four words at this level.
+priv fn intern(mut m: [u32], level: u32, a: u32, b: u32, c: u32, d: u32, pop: u64) -> u32 {
+    let bucket = HEADER + (hash(a, b, c, d ^ (level << 26)) & at(m, H_MASK))
+    let n = at(m, bucket)
+    while n != 0 {
+        let s = slot(m, n)
+        if at(m, s) == a && at(m, s + 1) == b && at(m, s + 2) == c && at(m, s + 3) == d && at(m, s + LEVEL) == level {
+            return n
+        }
+        n = at(m, s + NEXT)
+    }
+    let fresh = at(m, H_FREE)
+    if fresh == 0 { return 0 }
+    let s = slot(m, fresh)
+    put(mut m, H_FREE, at(m, s + NEXT))
+    put(mut m, H_USED, at(m, H_USED) + 1)
+    put(mut m, s, a)
+    put(mut m, s + 1, b)
+    put(mut m, s + 2, c)
+    put(mut m, s + 3, d)
+    put(mut m, s + NEXT, at(m, bucket))
+    put(mut m, s + LEVEL, level)
+    put(mut m, s + RESULT, 0)
+    put(mut m, s + RESULT_TAG, 0)
+    put(mut m, s + POP_LO, pop.to_u32())
+    put(mut m, s + POP_HI, (pop >> 32).to_u32())
+    put(mut m, bucket, fresh)
+    fresh
+}
+
+priv fn count16(bits: u32) -> u64 {
+    let n: u64 = 0
+    let b = bits
+    while b != 0 {
+        b = b & (b - 1)
+        n += 1
+    }
+    n
+}
+
+priv fn leaf(mut m: [u32], bits: u32) -> u32 { intern(mut m, 2, bits, 0, 0, 0, count16(bits)) }
+
+priv fn join(mut m: [u32], level: u32, a: u32, b: u32, c: u32, d: u32) -> u32 {
+    if a == 0 || b == 0 || c == 0 || d == 0 { return 0 }
+    let pop = pop_of(m, a) + pop_of(m, b) + pop_of(m, c) + pop_of(m, d)
+    intern(mut m, level, a, b, c, d, pop)
+}
+
+priv fn empty(mut m: [u32], level: u32) -> u32 {
+    let known = at(m, H_EMPTY + level)
+    if known != 0 { return known }
+    let n = if level == 2 {
+        leaf(mut m, 0)
+    } else {
+        let e = empty(mut m, level - 1)
+        join(mut m, level, e, e, e, e)
+    }
+    put(mut m, H_EMPTY + level, n)
+    n
+}
+
+// ── one 8x8 square ────────────────────────────────────────────────────────────────────────────
+
+/// Four 4x4 leaves as one 8x8 board, bit y*8+x.
+priv fn board(m: [u32], n: u32) -> u64 {
+    let a = kid(m, kid(m, n, 0), 0).to_u64()
+    let b = kid(m, kid(m, n, 1), 0).to_u64()
+    let c = kid(m, kid(m, n, 2), 0).to_u64()
+    let d = kid(m, kid(m, n, 3), 0).to_u64()
+    let out: u64 = 0
+    for r: u64 in 0..4 {
+        out = out | (((a >> (r * 4)) & 15) << (r * 8)) | (((b >> (r * 4)) & 15) << (r * 8 + 4))
+        out = out | (((c >> (r * 4)) & 15) << (r * 8 + 32)) | (((d >> (r * 4)) & 15) << (r * 8 + 36))
+    }
+    out
+}
+
+/// One generation of an 8x8 board whose outside is empty. The inner 6x6 is always exact.
+pub fn life8(b: u64) -> u64 {
+    let west: u64 = 0x7f7f7f7f7f7f7f7f
+    let east: u64 = 0xfefefefefefefefe
+    let l = (b & west) << 1
+    let r = (b & east) >> 1
+    let s = l ^ r
+    let c = l & r
+    // Row sums of three cells: low bit and high bit.
+    let lo3 = s ^ b
+    let hi3 = c | (s & b)
+    let up_lo = lo3 << 8
+    let up_hi = hi3 << 8
+    let dn_lo = lo3 >> 8
+    let dn_hi = hi3 >> 8
+    // ones = up + down + sides
+    let x = up_lo ^ dn_lo
+    let ones = x ^ s
+    let carry = (up_lo & dn_lo) | (x & s)
+    // twos: up_hi + dn_hi + c + carry must equal exactly one
+    let p = up_hi ^ dn_hi
+    let q = c ^ carry
+    let one = p ^ q
+    let many = (up_hi & dn_hi) | (c & carry) | (p & q)
+    one & ~many & (ones | b)
+}
+
+/// The middle 4x4 of an 8x8 board, as leaf bits.
+priv fn middle(b: u64) -> u32 {
+    let out: u64 = 0
+    for r: u64 in 0..4 { out = out | (((b >> ((r + 2) * 8 + 2)) & 15) << (r * 4)) }
+    out.to_u32()
+}
+
+// ── the recursion ─────────────────────────────────────────────────────────────────────────────
+
+/// The middle half of a node, with no time passing.
+priv fn center(mut m: [u32], n: u32, level: u32) -> u32 {
+    if n == 0 { return 0 }
+    if level == 3 { return leaf(mut m, middle(board(m, n))) }
+    let a = kid(m, kid(m, n, 0), 3)
+    let b = kid(m, kid(m, n, 1), 2)
+    let c = kid(m, kid(m, n, 2), 1)
+    let d = kid(m, kid(m, n, 3), 0)
+    join(mut m, level - 1, a, b, c, d)
+}
+
+/// The middle half of `n` after 2^min(j, level - 2) generations.
+priv fn advance(mut m: [u32], n: u32, level: u32, j: u32) -> u32 {
+    if n == 0 { return 0 }
+    if pop_of(m, n) == 0 { return empty(mut m, level - 1) }
+    let full = level - 2
+    let pace = if j < full { j } else { full }
+    let s = slot(m, n)
+    if at(m, s + RESULT_TAG) == pace + 1 { return at(m, s + RESULT) }
+    let out = if level == 3 {
+        let one = life8(board(m, n))
+        leaf(mut m, middle(if pace == 0 { one } else { life8(one) }))
+    } else {
+        let a = kid(m, n, 0)
+        let b = kid(m, n, 1)
+        let c = kid(m, n, 2)
+        let d = kid(m, n, 3)
+        let ab = pair(mut m, level - 1, a, b)
+        let ac = stack(mut m, level - 1, a, c)
+        let bd = stack(mut m, level - 1, b, d)
+        let cd = pair(mut m, level - 1, c, d)
+        let mid = {
+            let w = kid(m, a, 3)
+            let x = kid(m, b, 2)
+            let y = kid(m, c, 1)
+            let z = kid(m, d, 0)
+            join(mut m, level - 1, w, x, y, z)
+        }
+        let whole = j >= full
+        let r0 = part(mut m, a, level - 1, j, whole)
+        let r1 = part(mut m, ab, level - 1, j, whole)
+        let r2 = part(mut m, b, level - 1, j, whole)
+        let r3 = part(mut m, ac, level - 1, j, whole)
+        let r4 = part(mut m, mid, level - 1, j, whole)
+        let r5 = part(mut m, bd, level - 1, j, whole)
+        let r6 = part(mut m, c, level - 1, j, whole)
+        let r7 = part(mut m, cd, level - 1, j, whole)
+        let r8 = part(mut m, d, level - 1, j, whole)
+        let q0 = join(mut m, level - 1, r0, r1, r3, r4)
+        let q1 = join(mut m, level - 1, r1, r2, r4, r5)
+        let q2 = join(mut m, level - 1, r3, r4, r6, r7)
+        let q3 = join(mut m, level - 1, r4, r5, r7, r8)
+        let s0 = advance(mut m, q0, level - 1, j)
+        let s1 = advance(mut m, q1, level - 1, j)
+        let s2 = advance(mut m, q2, level - 1, j)
+        let s3 = advance(mut m, q3, level - 1, j)
+        join(mut m, level - 1, s0, s1, s2, s3)
+    }
+    if out != 0 {
+        put(mut m, s + RESULT, out)
+        put(mut m, s + RESULT_TAG, pace + 1)
+    }
+    out
+}
+
+priv fn part(mut m: [u32], n: u32, level: u32, j: u32, whole: bool) -> u32 {
+    if whole { advance(mut m, n, level, j) } else { center(mut m, n, level) }
+}
+
+/// The square straddling two neighbours side by side.
+priv fn pair(mut m: [u32], level: u32, l: u32, r: u32) -> u32 {
+    let a = kid(m, l, 1)
+    let b = kid(m, r, 0)
+    let c = kid(m, l, 3)
+    let d = kid(m, r, 2)
+    join(mut m, level, a, b, c, d)
+}
+
+/// The square straddling two neighbours one above the other.
+priv fn stack(mut m: [u32], level: u32, t: u32, b: u32) -> u32 {
+    let x = kid(m, t, 2)
+    let y = kid(m, t, 3)
+    let z = kid(m, b, 0)
+    let w = kid(m, b, 1)
+    join(mut m, level, x, y, z, w)
+}
+
+/// The same pattern in the middle of a square twice as wide.
+priv fn grow(mut m: [u32], n: u32, level: u32) -> u32 {
+    if n == 0 { return 0 }
+    let e = empty(mut m, level - 1)
+    let a = kid(m, n, 0)
+    let b = kid(m, n, 1)
+    let c = kid(m, n, 2)
+    let d = kid(m, n, 3)
+    let p = join(mut m, level, e, e, e, a)
+    let q = join(mut m, level, e, e, b, e)
+    let r = join(mut m, level, e, c, e, e)
+    let s = join(mut m, level, d, e, e, e)
+    join(mut m, level + 1, p, q, r, s)
+}
+
+/// How many live cells sit in the middle quarter of a node of level 5 or more.
+priv fn core_population(m: [u32], n: u32) -> u64 {
+    pop_of(m, kid(m, kid(m, kid(m, n, 0), 3), 3)) + pop_of(m, kid(m, kid(m, kid(m, n, 1), 2), 2))
+        + pop_of(m, kid(m, kid(m, kid(m, n, 2), 1), 1)) + pop_of(m, kid(m, kid(m, kid(m, n, 3), 0), 0))
+}
+
+priv fn half_population(m: [u32], n: u32) -> u64 {
+    pop_of(m, kid(m, kid(m, n, 0), 3)) + pop_of(m, kid(m, kid(m, n, 1), 2))
+        + pop_of(m, kid(m, kid(m, n, 2), 1)) + pop_of(m, kid(m, kid(m, n, 3), 0))
+}
+
+/// Try to move 2^j generations. The root changes only when everything fits.
+priv fn try_step(mut m: [u32], j: u32) -> i32 {
+    let root = at(m, H_ROOT)
+    let level = at(m, H_LEVEL)
+    let pop = pop_of(m, root)
+    while level < j + 3 || core_population(m, root) != pop {
+        if level >= MAX_LEVEL { return TOO_LARGE }
+        root = grow(mut m, root, level)
+        if root == 0 { return OUT_OF_MEMORY }
+        level += 1
+    }
+    if level == MIN_LEVEL {
+        root = grow(mut m, root, level)
+        if root == 0 { return OUT_OF_MEMORY }
+        level += 1
+    }
+    let next = advance(mut m, root, level, j)
+    if next == 0 { return OUT_OF_MEMORY }
+    level -= 1
+    while level > MIN_LEVEL && half_population(m, next) == pop_of(m, next) {
+        let smaller = center(mut m, next, level)
+        if smaller == 0 { break }
+        next = smaller
+        level -= 1
+    }
+    put(mut m, H_ROOT, next)
+    put(mut m, H_LEVEL, level)
+    let g = generation(m) + (1u64 << j)
+    put(mut m, H_GEN_LO, g.to_u32())
+    put(mut m, H_GEN_HI, (g >> 32).to_u32())
+    OK
+}
+
+/// Move 2^j generations. Memory is bounded: when nodes run out, collect and try again; when a jump
+/// is too big for the arena, take it as two halves.
+pub fn step(mut m: [u32], j: u32) -> i32 {
+    if j > 58 { return TOO_LARGE }
+    if at(m, H_USED) > at(m, H_CAP) / 4 * 3 { collect(mut m) }
+    let r = try_step(mut m, j)
+    if r != OUT_OF_MEMORY { return r }
+    collect(mut m)
+    r = try_step(mut m, j)
+    if r != OUT_OF_MEMORY || j == 0 { return r }
+    r = step(mut m, j - 1)
+    if r != OK { return r }
+    step(mut m, j - 1)
+}
+
+// ── garbage collection ────────────────────────────────────────────────────────────────────────
+
+priv fn mark(mut m: [u32], n: u32) {
+    if n == 0 { return }
+    let s = slot(m, n)
+    let level = at(m, s + LEVEL)
+    if level >= MARK { return }
+    put(mut m, s + LEVEL, level + MARK)
+    if level == 2 { return }
+    for q: u32 in 0..4 {
+        let k = at(m, s + q)
+        mark(mut m, k)
+    }
+}
+
+/// Keep what the root reaches, free the rest, and drop every result that pointed at a freed node.
+pub fn collect(mut m: [u32]) {
+    let root = at(m, H_ROOT)
+    mark(mut m, root)
+    for l: u32 in 0..64 { put(mut m, H_EMPTY + l, 0) }
+    for i: u32 in 0..(at(m, H_MASK) + 1) { put(mut m, HEADER + i, 0) }
+    put(mut m, H_FREE, 0)
+    let used: u32 = 0
+    let i: u32 = at(m, H_CAP) - 1
+    while i > 0 {
+        let s = slot(m, i)
+        let level = at(m, s + LEVEL)
+        if level >= MARK {
+            used += 1
+            let r = at(m, s + RESULT)
+            if r != 0 && !is_live(m, r) {
+                put(mut m, s + RESULT, 0)
+                put(mut m, s + RESULT_TAG, 0)
+            }
+        } else {
+            put(mut m, s + LEVEL, 0)
+            put(mut m, s + NEXT, at(m, H_FREE))
+            put(mut m, H_FREE, i)
+        }
+        i -= 1
+    }
+    i = at(m, H_CAP) - 1
+    while i > 0 {
+        let s = slot(m, i)
+        let level = at(m, s + LEVEL)
+        if level >= MARK {
+            let plain = level - MARK
+            put(mut m, s + LEVEL, plain)
+            let h = hash(at(m, s), at(m, s + 1), at(m, s + 2), at(m, s + 3) ^ (plain << 26))
+            let bucket = HEADER + (h & at(m, H_MASK))
+            put(mut m, s + NEXT, at(m, bucket))
+            put(mut m, bucket, i)
+        }
+        i -= 1
+    }
+    put(mut m, H_USED, used)
+    put(mut m, H_COLLECTIONS, at(m, H_COLLECTIONS) + 1)
+}
+
+@inline
+priv fn is_live(m: [u32], n: u32) -> bool { at(m, slot(m, n) + LEVEL) >= MARK }
+
+// ── in and out ────────────────────────────────────────────────────────────────────────────────
+
+pub fn population(m: [u32]) -> u64 { pop_of(m, at(m, H_ROOT)) }
+pub fn generation(m: [u32]) -> u64 { (at(m, H_GEN_HI).to_u64() << 32) | at(m, H_GEN_LO).to_u64() }
+pub fn nodes(m: [u32]) -> u32 { at(m, H_USED) }
+pub fn collections(m: [u32]) -> u32 { at(m, H_COLLECTIONS) }
+
+/// `n` with the cell at (x, y) alive; the coordinates count from the node's top left corner.
+priv fn with_cell(mut m: [u32], n: u32, level: u32, x: u64, y: u64) -> u32 {
+    if n == 0 { return 0 }
+    if level == 2 {
+        let bit: u32 = 1u32 << (y * 4 + x).to_u32()
+        return leaf(mut m, kid(m, n, 0) | bit)
+    }
+    let half: u64 = 1u64 << (level - 1)
+    let q: u32 = (if x >= half { 1u32 } else { 0u32 }) + (if y >= half { 2u32 } else { 0u32 })
+    let child = kid(m, n, q)
+    let changed = with_cell(mut m, child, level - 1, x % half, y % half)
+    let a = if q == 0 { changed } else { kid(m, n, 0) }
+    let b = if q == 1 { changed } else { kid(m, n, 1) }
+    let c = if q == 2 { changed } else { kid(m, n, 2) }
+    let d = if q == 3 { changed } else { kid(m, n, 3) }
+    join(mut m, level, a, b, c, d)
+}
+
+/// Start again at generation zero with these cells, given as x, y pairs.
+pub fn set(mut m: [u32], cells: [i32]) -> i32 {
+    let r = clear(mut m)
+    if r != OK { return r }
+    let i: u64 = 0
+    while i + 1 < cells.len() {
+        let x = cells[i].to_i64()
+        let y = cells[i + 1].to_i64()
+        while !fits(at(m, H_LEVEL), x) || !fits(at(m, H_LEVEL), y) {
+            let level = at(m, H_LEVEL)
+            let bigger = grow(mut m, at(m, H_ROOT), level)
+            if bigger == 0 { return OUT_OF_MEMORY }
+            put(mut m, H_ROOT, bigger)
+            put(mut m, H_LEVEL, level + 1)
+        }
+        let level = at(m, H_LEVEL)
+        let half: i64 = 1i64 << (level - 1).to_i64()
+        let n = with_cell(mut m, at(m, H_ROOT), level, (x + half).to_u64(), (y + half).to_u64())
+        if n == 0 { return OUT_OF_MEMORY }
+        put(mut m, H_ROOT, n)
+        i += 2
+    }
+    OK
+}
+
+priv fn fits(level: u32, v: i64) -> bool {
+    let half: i64 = 1i64 << (level - 1).to_i64()
+    v >= 0 - half && v < half
+}
+
+/// Write the live cells inside a window as x, y pairs counted from its corner. Only branches that
+/// touch the window are visited. Answers the number of cells, or -1 when `out` is too small.
+pub fn cells(m: [u32], x0: i64, y0: i64, x1: i64, y1: i64, mut out: [i32]) -> i64 {
+    let level = at(m, H_LEVEL)
+    let half: i64 = 1i64 << (level - 1).to_i64()
+    let n: u64 = 0
+    if walk(m, at(m, H_ROOT), level, 0 - half, 0 - half, x0, y0, x1, y1, mut out, mut n) { (n / 2).to_i64() } else { -1 }
+}
+
+priv fn walk(m: [u32], n: u32, level: u32, x: i64, y: i64, x0: i64, y0: i64, x1: i64, y1: i64, mut out: [i32], mut count: u64) -> bool {
+    if pop_of(m, n) == 0 { return true }
+    let size: i64 = 1i64 << level.to_i64()
+    if x >= x1 || y >= y1 || x + size <= x0 || y + size <= y0 { return true }
+    if level == 2 {
+        let bits = kid(m, n, 0)
+        for i: u32 in 0..16 {
+            if (bits >> i) & 1 == 1 {
+                let cx = x + (i % 4).to_i64()
+                let cy = y + (i / 4).to_i64()
+                if cx >= x0 && cx < x1 && cy >= y0 && cy < y1 {
+                    if count + 1 >= out.len() { return false }
+                    out[count] = (cx - x0).to_i32()
+                    out[count + 1] = (cy - y0).to_i32()
+                    count += 2
+                }
+            }
+        }
+        return true
+    }
+    let half = size / 2
+    walk(m, kid(m, n, 0), level - 1, x, y, x0, y0, x1, y1, mut out, mut count)
+        && walk(m, kid(m, n, 1), level - 1, x + half, y, x0, y0, x1, y1, mut out, mut count)
+        && walk(m, kid(m, n, 2), level - 1, x, y + half, x0, y0, x1, y1, mut out, mut count)
+        && walk(m, kid(m, n, 3), level - 1, x + half, y + half, x0, y0, x1, y1, mut out, mut count)
+}

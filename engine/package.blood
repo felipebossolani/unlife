@@ -1,0 +1,25 @@
+/// The Unlife engine: Hashlife, and the proof that a life is over.
+/// Freestanding WebAssembly: no capabilities, no imports.
+Package {
+    name: "unlife"
+    src: "."
+    entry: "unlife.root"
+    deps: []
+    caps: []
+    test_caps: []
+    ffi: Ffi {
+        symbols: [
+            "unlife_init"
+            "unlife_set"
+            "unlife_step"
+            "unlife_population"
+            "unlife_generation"
+            "unlife_cells"
+            "unlife_nodes"
+            "unlife_collections"
+            "unlife_settled"
+            "unlife_life"
+            "unlife_root"
+        ]
+    }
+}
