@@ -1,0 +1,58 @@
+@font-face { font-family: "Newsreader Display"; src: url(fonts/newsreader-display.woff2) format("woff2"); font-weight: 500; font-display: swap }
+@font-face { font-family: "Newsreader"; src: url(fonts/newsreader-text.woff2) format("woff2"); font-weight: 400; font-display: swap }
+
+:root { --paper: #f3ebda; --ink: #2a1a16; --quiet: #6b5449; --blood: #a3141d; --edge: clamp(20px, 4.4vw, 64px) }
+* { box-sizing: border-box; margin: 0 }
+html, body { height: 100% }
+body { overflow: hidden; background: var(--paper); color: var(--ink); font: 400 17px/1.45 "Newsreader", Georgia, serif; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block }
+
+button, a { font: inherit; color: inherit }
+button { appearance: none; background: none; border: 0; padding: 0; cursor: pointer; text-align: left }
+a, button { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .22em; text-decoration-color: color-mix(in srgb, currentColor 38%, transparent); transition: text-decoration-color .3s }
+a:hover, button:hover { text-decoration-color: currentColor }
+:focus-visible { outline: 1.5px solid var(--blood); outline-offset: 5px }
+#sentence:focus { outline: none }
+
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+.label { position: fixed; left: var(--edge); bottom: calc(var(--foot, 0px) + 78px + env(safe-area-inset-bottom)); max-width: min(38rem, calc(100vw - 2 * var(--edge))); z-index: 2; transition: opacity 1.4s }
+[hidden] { display: none !important }
+
+#name { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; background: none; opacity: 0; font-size: 16px; cursor: text; z-index: 1 }
+#name:focus { outline: none }
+#cursor { position: fixed; left: 0; top: 0; width: 2px; background: var(--blood); pointer-events: none; animation: wait 1.5s infinite }
+@keyframes wait { 0%, 46% { opacity: .9 } 58%, 88% { opacity: .08 } 100% { opacity: .9 } }
+#hint { font-size: 21px }
+#go { font-size: 21px }
+
+#sentence { font: 500 clamp(30px, 4.3vw, 54px)/1.08 "Newsreader Display", Georgia, serif; letter-spacing: -.012em; text-wrap: balance; overflow-wrap: anywhere; font-variant-numeric: lining-nums proportional-nums }
+#left { margin-top: .7em; color: var(--quiet); font-size: 16px }
+#after { margin-top: 1.5em; font-size: 19px; display: flex; flex-wrap: wrap; gap: .3em 1.6em }
+#ways { margin-top: 1.05em; display: flex; flex-wrap: wrap; gap: .55em 1.25em; font-size: 16px }
+#note { font-size: 15px; color: var(--quiet); min-height: 1.45em; margin-top: .5em }
+#far { font-size: 21px; opacity: 0; pointer-events: none }
+
+footer { position: fixed; inset: auto var(--edge) calc(26px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between; gap: 6px 24px; font-size: 14px; color: var(--quiet); z-index: 2; transition: opacity 1.4s; pointer-events: none }
+footer > * { pointer-events: auto }
+nav button { text-decoration: none; padding: 4px 1px }
+nav button[aria-current] { color: var(--ink); text-decoration: underline }
+.gap { display: inline-block; width: 1.1em }
+
+/* While something lives, the page is only paper. */
+[data-stage="life"] footer, [data-stage="travel"] footer, [data-stage="travel"] #death { opacity: 0; visibility: hidden; transition: opacity 1.4s, visibility 0s 1.4s }
+[data-stage="travel"] #far { opacity: 1 }
+#death.arriving { opacity: 0 }
+
+@media (max-width: 640px) {
+  footer { font-size: 13px }
+  .label { bottom: calc(66px + env(safe-area-inset-bottom)) }
+  .gap { width: .8em }
+  button, #ways a { padding-block: 4px }
+  #ways { gap: .3em 1.2em }
+}
+@media (max-width: 480px) { footer { flex-direction: column-reverse } .label { bottom: calc(92px + env(safe-area-inset-bottom)) } }
+/* The keyboard is open: the label sits just above it. */
+body.typing footer { display: none }
+body.typing #birth .label { bottom: calc(var(--foot, 0px) + 18px) }
+@media (max-height: 520px) { #sentence { font-size: 28px } #after { margin-top: .6em } #ways { margin-top: .4em } }
+@media (prefers-reduced-motion: reduce) { #cursor { animation: none } * { transition-duration: .01s !important } }

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="author" content="Felipe Bossolani">
+<meta name="theme-color" content="#f3ebda">
+<link rel="canonical" href="{{url}}">
+<link rel="alternate" hreflang="en" href="https://felipebossolani.github.io/unlife/">
+<link rel="alternate" hreflang="pt-BR" href="https://felipebossolani.github.io/unlife/pt/">
+<link rel="alternate" hreflang="es" href="https://felipebossolani.github.io/unlife/es/">
+<link rel="alternate" hreflang="x-default" href="https://felipebossolani.github.io/unlife/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Unlife">
+<meta property="og:title" content="{{cardTitle}}">
+<meta property="og:description" content="{{cardText}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:locale" content="{{locale}}">
+<meta property="og:image" content="https://felipebossolani.github.io/unlife/cards/{{page}}.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{cardAlt}}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:site" content="@felipebossolani">
+<meta name="twitter:creator" content="@felipebossolani">
+<meta name="twitter:title" content="{{cardTitle}}">
+<meta name="twitter:description" content="{{cardText}}">
+<meta name="twitter:image" content="https://felipebossolani.github.io/unlife/cards/{{page}}.jpg">
+<meta name="twitter:image:alt" content="{{cardAlt}}">
+<link rel="icon" type="image/svg+xml" href="{{root}}icon.svg">
+<link rel="preload" href="{{root}}fonts/newsreader-text.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{root}}unlife.css">
+<script type="module" src="{{root}}js/app.js"></script>
+</head>
+<body data-root="{{root}}" data-page="{{page}}" data-stage="birth">
+<main>
+  <h1 class="unseen">Unlife</h1>
+  <canvas id="paper" aria-hidden="true"></canvas>
+  <form id="birth" autocomplete="off">
+    <input id="name" type="text" maxlength="48" enterkeyhint="go" autocapitalize="characters" autocomplete="off" autocorrect="off" spellcheck="false" aria-describedby="hint" autofocus>
+    <i id="cursor" aria-hidden="true"></i>
+    <div class="label">
+      <p id="hint">{{ask}}</p>
+      <button id="go" hidden>{{go}}</button>
+    </div>
+  </form>
+  <section id="death" class="label" hidden>
+    <h2 id="sentence" tabindex="-1"></h2>
+    <p id="left"></p>
+    <p id="after"><button id="jump" type="button"></button> <button id="again" type="button">{{again}}</button></p>
+    <p id="ways"></p>
+    <p id="note" role="status"></p>
+  </section>
+  <p id="far" class="label" role="status"></p>
+</main>
+<footer>
+  <nav id="languages" aria-label="{{language}}">
+    <button lang="en" data-lang="en">EN</button> / <button lang="pt-BR" data-lang="pt">PT</button> / <button lang="es" data-lang="es">ES</button>
+  </nav>
+  <p><span id="credit">{{credit}}</span> <a href="https://x.com/felipebossolani" rel="me author">Felipe Bossolani</a><span class="gap"></span><a href="https://github.com/felipebossolani" rel="me">GitHub</a><span class="gap"></span><a id="source" href="https://github.com/felipebossolani/unlife">{{source}}</a></p>
+</footer>
+<noscript><p class="label">JavaScript</p></noscript>
+</body>
+</html>
