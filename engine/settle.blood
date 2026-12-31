@@ -465,8 +465,15 @@ pub fn life(mut m: [u32], start: [i32], limit: u32, mut out: [i32]) -> i32 {
     if r != unlife.hashlife.OK { return 0 - r }
     let t: u32 = 0
     let proof: Option<Vec<Object>> = .None
+    // A calm population only hints at when the proof is worth trying; it never decides anything.
+    let recent: Vec<u64> = Vec.filled(60, 0)
+    let calm: u32 = 0
     loop {
-        if t % 32 == 0 {
+        let slot = (t % 60).to_u64()
+        let now = unlife.hashlife.population(m)
+        calm = if recent[slot] == now { calm + 1 } else { 0 }
+        recent[slot] = now
+        if t == 0 || now == 0 || (calm >= 60 && t % 32 == 0) || t % 1024 == 0 || t == limit {
             proof = prove(cells_of(m))
             if proof is .Some(_) { break }
         }
