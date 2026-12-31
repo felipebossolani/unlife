@@ -424,6 +424,7 @@ priv fn same(a: [i32], b: [i32]) -> bool {
 
 pub const SETTLED: i32 = 1
 pub const UNSETTLED: i32 = 0
+const SNAPSHOT: u32 = 256
 
 /// Room for the head of a report: status, generation, proof generation, population, travellers, and
 /// the tally by kind. Each traveller follows as kind, period, dx, dy, x, y at the proof generation.
@@ -459,6 +460,12 @@ priv fn assembled(objects: [Object], t: i64) -> Vec<i32> {
     out
 }
 
+/// A board is exactly these objects, `t` generations from the proof.
+priv fn equals(board: [i32], objects: [Object], t: i64) -> bool {
+    let then = assembled(objects, t)
+    board.len() == then.len() && fingerprint(board) == fingerprint(then) && same(ordered(board), ordered(then))
+}
+
 /// Live a whole life and write its report. Answers the number of words written, or minus an error.
 pub fn life(mut m: [u32], start: [i32], limit: u32, mut out: [i32]) -> i32 {
     let r = unlife.hashlife.set(mut m, start)
@@ -468,7 +475,10 @@ pub fn life(mut m: [u32], start: [i32], limit: u32, mut out: [i32]) -> i32 {
     // A calm population only hints at when the proof is worth trying; it never decides anything.
     let recent: Vec<u64> = Vec.filled(60, 0)
     let calm: u32 = 0
+    // The board every SNAPSHOT generations, so the second walk can start near the end.
+    let boards: Vec<Vec<i32>> = []
     loop {
+        if t % SNAPSHOT == 0 { boards.push(cells_of(m)) }
         let slot = (t % 60).to_u64()
         let now = unlife.hashlife.population(m)
         calm = if recent[slot] == now { calm + 1 } else { 0 }
@@ -490,17 +500,16 @@ pub fn life(mut m: [u32], start: [i32], limit: u32, mut out: [i32]) -> i32 {
         out[1] = t.to_i32()
         return HEAD.to_i32()
     }
-    // Walk the same life again. The answer is the first generation from which the board never
-    // differs from the objects it ends as.
-    r = unlife.hashlife.set(mut m, start)
+    // The answer is the first generation from which the board never differs from the objects it ends
+    // as. It comes after the last snapshot that differs, so walk again from there and compare all.
+    let from: u64 = boards.len() - 1
+    while from > 0 && equals(boards[from], objects, from.to_i64() * SNAPSHOT.to_i64() - t.to_i64()) { from -= 1 }
+    r = unlife.hashlife.set(mut m, boards[from])
     if r != unlife.hashlife.OK { return 0 - r }
-    let first: u32 = 0
-    for g: u32 in 0..t {
-        let now = cells_of(m)
-        let then = assembled(objects, g.to_i64() - t.to_i64())
-        if now.len() != then.len() || fingerprint(now) != fingerprint(then) || !same(ordered(now), ordered(then)) {
-            first = g + 1
-        }
+    let begin: u32 = from.to_u32() * SNAPSHOT
+    let first: u32 = begin
+    for g: u32 in begin..t {
+        if !equals(cells_of(m), objects, g.to_i64() - t.to_i64()) { first = g + 1 }
         r = unlife.hashlife.step(mut m, 0)
         if r != unlife.hashlife.OK { return 0 - r }
     }
