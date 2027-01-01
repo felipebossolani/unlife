@@ -6,6 +6,8 @@ Escribe un nombre. Se vuelve células en el Juego de la Vida de Conway. Vive, sa
 
 **[felipebossolani.github.io/unlife](https://felipebossolani.github.io/unlife/es/)**
 
+<img src="docs/conway-es.gif" width="560" alt="CONWAY vivió 606 generaciones.">
+
 <img src="docs/felipe.jpg" width="420" alt="FELIPE vivió 504 generaciones.">
 
 ## El número

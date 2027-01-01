@@ -6,6 +6,8 @@ Write a name. It becomes cells in Conway's Game of Life. It lives, bleeds into t
 
 **[felipebossolani.github.io/unlife](https://felipebossolani.github.io/unlife/)**
 
+<img src="docs/conway-en.gif" width="560" alt="CONWAY lived 606 generations.">
+
 <img src="docs/felipe.jpg" width="420" alt="FELIPE lived 504 generations.">
 
 ## The number
